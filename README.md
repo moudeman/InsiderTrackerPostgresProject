@@ -3,7 +3,9 @@
 A PostgreSQL database that tracks SEC insider trading. It stores Form 4 filings
 (executives and directors buying or selling their own company's stock), links each
 trade to the company and its daily stock prices, and flags patterns like several
-insiders buying the same stock within a short window. The goal is to measure whether
+insiders buying the same stock within a short window. 
+
+The goal is to measure whether
 insider-buying signals are followed by above-average returns over the next 30 days.
 
 Built for CSCI 333 at Butler University.
@@ -16,7 +18,7 @@ Built for CSCI 333 at Butler University.
 ```
 sql/01_schema.sql     Creates all 9 tables and seeds the transaction codes
 python/               Scripts that download and load the data
-data/                 Raw downloaded files (not committed to GitHub)
+data/                 Raw downloaded files (Which arent committed to GitHub)
 ```
 
 ## Setup
