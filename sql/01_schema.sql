@@ -1,9 +1,7 @@
--- =====================================================================
 -- SEC Insider-Trading Signal Tracker: PostgreSQL schema
 -- CSCI 333 Final Project, Matt Oudeman
--- =====================================================================
 
--- Drop in reverse dependency order so the script can be rerun cleanly
+-- Drop in reverse dependency order so the script can be rerun cleanly over and over again
 DROP TABLE IF EXISTS signal_transaction CASCADE;
 DROP TABLE IF EXISTS signal CASCADE;
 DROP TABLE IF EXISTS insider_transaction CASCADE;
@@ -15,9 +13,8 @@ DROP TABLE IF EXISTS insider CASCADE;
 DROP TABLE IF EXISTS company CASCADE;
 
 
--- ---------------------------------------------------------------------
+
 -- Parent tables (no foreign keys)
--- ---------------------------------------------------------------------
 
 CREATE TABLE company
 (
@@ -49,9 +46,8 @@ CREATE TABLE transaction_code
 );
 
 
--- ---------------------------------------------------------------------
+
 -- Weak entity and associative entity tied to company / insider
--- ---------------------------------------------------------------------
 
 CREATE TABLE stock_price
 (
@@ -81,9 +77,8 @@ CREATE TABLE insider_role
 );
 
 
--- ---------------------------------------------------------------------
+
 -- Filings and the trades on them
--- ---------------------------------------------------------------------
 
 CREATE TABLE filing
 (
@@ -118,9 +113,8 @@ CREATE TABLE insider_transaction
 );
 
 
--- ---------------------------------------------------------------------
+
 -- Signals and the associative table linking them to trades
--- ---------------------------------------------------------------------
 
 CREATE TABLE signal
 (
@@ -145,10 +139,9 @@ CREATE TABLE signal_transaction
 );
 
 
--- ---------------------------------------------------------------------
+
 -- Indexes on FK columns used in joins
--- (Postgres indexes PKs automatically, but not FKs)
--- ---------------------------------------------------------------------
+-- (Due to Postgres indexing PKs automatically, but not FKs)
 
 CREATE INDEX idx_filing_company       ON filing(company_id);
 CREATE INDEX idx_filing_insider       ON filing(insider_id);
@@ -157,9 +150,8 @@ CREATE INDEX idx_transaction_date     ON insider_transaction(transaction_date);
 CREATE INDEX idx_signal_company       ON signal(company_id);
 
 
--- ---------------------------------------------------------------------
+
 -- Seed the lookup table with common SEC Form 4 transaction codes
--- ---------------------------------------------------------------------
 
 INSERT INTO transaction_code (transaction_code, code_description) VALUES
   ('P', 'Open market or private purchase'),
