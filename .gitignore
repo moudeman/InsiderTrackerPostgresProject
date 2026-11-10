@@ -1,0 +1,16 @@
+# Raw data files (too big for GitHub; re-download with the loader)
+data/*
+!data/.gitkeep
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets (database passwords)
+.env
+
+# OS junk
+.DS_Store
+Thumbs.db

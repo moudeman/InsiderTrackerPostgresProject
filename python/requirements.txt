@@ -1,0 +1,5 @@
+psycopg2-binary
+pandas
+yfinance
+requests
+python-dotenv
