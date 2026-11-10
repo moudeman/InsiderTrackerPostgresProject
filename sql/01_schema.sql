@@ -1,5 +1,6 @@
 -- SEC Insider-Trading Signal Tracker: PostgreSQL schema
--- CSCI 333 Final Project, Matt Oudeman
+-- CS333 Final Project
+-- Matt Oudeman
 
 -- Drop in reverse dependency order so the script can be rerun cleanly over and over again
 DROP TABLE IF EXISTS signal_transaction CASCADE;
