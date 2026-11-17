@@ -61,6 +61,9 @@ PRICE_BATCH = 50        # tickers per Yahoo Finance request
 PRICE_PAUSE = 2         # seconds to wait between price requests
 SECTOR_PAUSE = 0.4      # seconds to wait between sector lookups
 
+MAX_PRICE = 1e8         # stock_price columns are NUMERIC(12,4): must be under 100 million
+MAX_VOLUME = 9e18       # volume is BIGINT
+
 
 # ---------------------------------------------------------------------------
 # Paths and connection
@@ -403,26 +406,38 @@ def load_prices(conn, cur, company_ids, tickers_by_cik, start):
             except KeyError:
                 no_data.append(ticker)
                 continue
-            df = df[df["Close"] > 0]  # also drops days with no price
+            # Keep days with a real price that fits the table's price columns.
+            # Yahoo reports absurd split-adjusted prices (hundreds of millions
+            # per share) for a few stocks that did extreme reverse splits.
+            df = df[(df["Close"] > 0) & (df["Close"] < MAX_PRICE)]
             if df.empty:
                 no_data.append(ticker)
                 continue
             for day, r in df.iterrows():
                 open_price = py(r["Open"])
-                if open_price is not None and open_price <= 0:
+                if open_price is not None and not (0 < open_price < MAX_PRICE):
                     open_price = None
+                volume = py(r["Volume"])
+                if volume is not None and not (0 <= volume < MAX_VOLUME):
+                    volume = None
                 rows.append((company_id, pd.Timestamp(day).date(),
-                             open_price, py(r["Close"]), py(r["Volume"])))
+                             open_price, py(r["Close"]), volume))
         if rows:
-            execute_values(cur, """
-                INSERT INTO stock_price (company_id, price_date, open_price, close_price, volume)
-                VALUES %s
-                ON CONFLICT (company_id, price_date) DO UPDATE SET
-                    open_price  = EXCLUDED.open_price,
-                    close_price = EXCLUDED.close_price,
-                    volume      = EXCLUDED.volume""", rows, page_size=2000)
-            conn.commit()  # save progress after every batch
-            total += len(rows)
+            try:
+                execute_values(cur, """
+                    INSERT INTO stock_price (company_id, price_date, open_price, close_price, volume)
+                    VALUES %s
+                    ON CONFLICT (company_id, price_date) DO UPDATE SET
+                        open_price  = EXCLUDED.open_price,
+                        close_price = EXCLUDED.close_price,
+                        volume      = EXCLUDED.volume""", rows, page_size=2000)
+                conn.commit()  # save progress after every batch
+                total += len(rows)
+            except psycopg2.Error as e:
+                # One bad batch shouldn't stop the run. It gets retried next time.
+                conn.rollback()
+                print(f"    Skipped this batch (database rejected it): "
+                      f"{str(e).strip().splitlines()[0]}")
         print(f"  {min(i + PRICE_BATCH, len(todo))}/{len(todo)} companies, "
               f"{total:,} price rows so far")
         time.sleep(PRICE_PAUSE)
