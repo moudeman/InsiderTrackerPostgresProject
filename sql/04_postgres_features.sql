@@ -3,6 +3,7 @@
 -- CS333 Final Project
 -- Matt Oudeman
 -- =====================================================================
+
 -- My proposal was to use Postgres features to analyze things like % change against the
 -- 60 day moving average. This file does that with a MATERIALIZED VIEW, window functions,
 -- LEAD, INTERVAL and EXPLAIN ANALYZE.
