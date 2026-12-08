@@ -194,7 +194,7 @@ WITH price_point AS (
 			   AND price_date > signal_date                     -- strictly AFTER the filing date
 			   AND price_date <= signal_date + 7                -- but within a week
 			 ORDER BY price_date                                -- earliest date first
-			 LIMIT 1) AS start_price                            -- keep only that first one AS start_price,
+			 LIMIT 1) AS start_price,                            -- keep only that first one AS start_price
            (SELECT close_price
             FROM stock_price
             WHERE stock_price.company_id = signal.company_id
