@@ -60,67 +60,80 @@ WHERE transaction_code = 'P'
 -- Step 2: Group the buys into rolling 10 day signals (gaps and islands)
 -- ---------------------------------------------------------------------
 
--- WITH ... AS (...) is a CTE (Common Table Expression), basically a temporary named result I can build on in the next part to replace a bunch of subqueries
--- It lets me break this in smaller steps (ordered -> flagged -> numbered) instead of one giant query.
-
--- This also uses WINDOW FUNCTIONS (anything with OVER). A normal GROUP BY squishes rows together,
--- a window function looks at other rows but keeps every row (Cause we want to see individual buys but relate them abck to the others).
---   PARTITION BY company_id = only look at the same company's buys
---   ORDER BY filed_date     = in date order
-
--- Gaps and Islands Pattern: the gaps (10+ quiet days) split the buys into islands (signals)
+-- I work with buy dates first, one row per company per day, then I attach the buys at the end.
+-- That way two buys on the same day always land in the same signal.
+-- For each buy date I find the company's previous buy date with a LEFT JOIN to a copy of
+-- the same dates and MAX. A gap of more than 10 days, or no previous date at all, starts
+-- a new signal, and I name each signal by its start date (signal_start).
+-- Every buy date then belongs to the latest signal start on or before it, and the signal
+-- ends on its last buy date.
 
 CREATE VIEW purchase_signal_group AS
 
--- previous_filed: LAG looks back one row, at the same company's last buy
-WITH ordered AS (
-    SELECT transaction_id,
-           company_id,
-           insider_id,
-           filed_date,
-           dollars,
-           LAG(filed_date) OVER (PARTITION BY company_id
-                                 ORDER BY filed_date, transaction_id) AS previous_filed
+-- purchase_dates: one row per company per day that had a qualifying buy
+WITH purchase_dates AS (
+    SELECT DISTINCT company_id,
+           filed_date
     FROM qualifying_purchase
 ),
 
--- new_signal:     1 if this buy starts a new signal (first buy, or more than 10 days since the last one), otherwise 0
-flagged AS (
-    SELECT transaction_id,
-           company_id,
-           insider_id,
-           filed_date,
-           dollars,
-		   -- CASE is basically just an IF ELSE from any other coding language
-           CASE
-               WHEN previous_filed IS NULL THEN 1
-               WHEN filed_date - previous_filed > 10 THEN 1
-               ELSE 0
-           END AS new_signal
-    FROM ordered
+-- previous_dates: for each buy date, the company's most recent buy date before it
+-- (LEFT JOIN so a company's first buy date still shows up, with previous_filed NULL)
+previous_dates AS (
+    SELECT purchase_dates.company_id,
+           purchase_dates.filed_date,
+           MAX(earlier.filed_date) AS previous_filed
+    FROM purchase_dates
+    LEFT JOIN purchase_dates AS earlier
+      ON earlier.company_id = purchase_dates.company_id
+     AND earlier.filed_date < purchase_dates.filed_date
+    GROUP BY purchase_dates.company_id, purchase_dates.filed_date
 ),
 
--- signal_number:  running SUM of new_signal, so every buy in the same signal gets the same number (1, 1, 1, 2, 2, 3...)
-numbered AS (
-    SELECT transaction_id,
-           company_id,
-           insider_id,
-           filed_date,
-           dollars,
-           SUM(new_signal) OVER (PARTITION BY company_id
-                                 ORDER BY filed_date, transaction_id) AS signal_number
-    FROM flagged
+-- signal_starts: the dates that start a new signal (first buy, or more than 10 days since the last one)
+signal_starts AS (
+    SELECT company_id,
+           filed_date AS signal_start
+    FROM previous_dates
+    WHERE previous_filed IS NULL
+       OR filed_date - previous_filed > 10
+),
+
+-- date_signal: each buy date belongs to the latest signal start on or before it
+date_signal AS (
+    SELECT purchase_dates.company_id,
+           purchase_dates.filed_date,
+           MAX(signal_starts.signal_start) AS signal_start
+    FROM purchase_dates
+    JOIN signal_starts
+      ON signal_starts.company_id = purchase_dates.company_id
+     AND signal_starts.signal_start <= purchase_dates.filed_date
+    GROUP BY purchase_dates.company_id, purchase_dates.filed_date
+),
+
+-- signal_ends: the last buy date in each signal
+signal_ends AS (
+    SELECT company_id,
+           signal_start,
+           MAX(filed_date) AS signal_end
+    FROM date_signal
+    GROUP BY company_id, signal_start
 )
 
--- signal_end:     MAX as a window function, the last filing date in that signal, put on every row of it
-SELECT transaction_id,
-       company_id,
-       insider_id,
-       filed_date,
-       dollars,
-       signal_number,
-       MAX(filed_date) OVER (PARTITION BY company_id, signal_number) AS signal_end
-FROM numbered;
+SELECT qualifying_purchase.transaction_id,
+       qualifying_purchase.company_id,
+       qualifying_purchase.insider_id,
+       qualifying_purchase.filed_date,
+       qualifying_purchase.dollars,
+       date_signal.signal_start,
+       signal_ends.signal_end
+FROM qualifying_purchase
+JOIN date_signal
+  ON date_signal.company_id = qualifying_purchase.company_id
+ AND date_signal.filed_date = qualifying_purchase.filed_date
+JOIN signal_ends
+  ON signal_ends.company_id = date_signal.company_id
+ AND signal_ends.signal_start = date_signal.signal_start;
 
 
 -- ---------------------------------------------------------------------
@@ -151,8 +164,8 @@ SELECT company_id,
        END,
        SUM(dollars)
 FROM purchase_signal_group
-GROUP BY company_id, signal_number
-ORDER BY company_id, signal_number;
+GROUP BY company_id, signal_start
+ORDER BY company_id, signal_start;
 
 
 -- ---------------------------------------------------------------------
@@ -181,35 +194,47 @@ JOIN purchase_signal_group
 -- Each price has to be within 7 days of its target, otherwise the return stays NULL instead of using an old price
 -- If a price jumped 1000x it's bad data from Yahoo, so that return stays NULL too
 --
--- Each price is a SUBQUERY, a small query inside the bigger one. It runs once per signal,
--- sorts that company's prices by date, and LIMIT 1 keeps just the first one in range.
+-- price_dates finds the first trading day in each window with MIN:
+--   start: after the signal date, within 7 days
+--   30d / 90d: on or after 30 / 90 days later, within 7 days of target
+-- The LEFT JOIN keeps signals with no price in a window; that date
+-- is NULL, so the join back finds no price and the return stays NULL.
 -- UPDATE ... FROM lets the update pull values from the CTE above, matched on signal_id.
 -- CASE with no ELSE leaves the return NULL when the check fails.
 
-WITH price_point AS (
-    SELECT signal_id,
-           (SELECT close_price
-			 FROM stock_price
-			 WHERE stock_price.company_id = signal.company_id   -- same company as this signal
-			   AND price_date > signal_date                     -- strictly AFTER the filing date
-			   AND price_date <= signal_date + 7                -- but within a week
-			 ORDER BY price_date                                -- earliest date first
-			 LIMIT 1) AS start_price,                            -- keep only that first one AS start_price
-           (SELECT close_price
-            FROM stock_price
-            WHERE stock_price.company_id = signal.company_id
-              AND price_date >= signal_date + 30
-              AND price_date <= signal_date + 37
-            ORDER BY price_date
-            LIMIT 1) AS price_30d,
-           (SELECT close_price
-            FROM stock_price
-            WHERE stock_price.company_id = signal.company_id
-              AND price_date >= signal_date + 90
-              AND price_date <= signal_date + 97
-            ORDER BY price_date
-            LIMIT 1) AS price_90d
+WITH price_dates AS (
+    SELECT signal.signal_id,
+           MIN(CASE WHEN candidate.price_date <= signal.signal_date + 7
+                    THEN candidate.price_date END) AS start_date,
+           MIN(CASE WHEN candidate.price_date >= signal.signal_date + 30
+                     AND candidate.price_date <= signal.signal_date + 37
+                    THEN candidate.price_date END) AS date_30d,
+           MIN(CASE WHEN candidate.price_date >= signal.signal_date + 90
+                    THEN candidate.price_date END) AS date_90d
     FROM signal
+    LEFT JOIN stock_price AS candidate
+      ON candidate.company_id = signal.company_id
+     AND candidate.price_date > signal.signal_date
+     AND candidate.price_date <= signal.signal_date + 97
+    GROUP BY signal.signal_id
+),
+price_point AS (
+    SELECT signal.signal_id,
+           start_price.close_price AS start_price,
+           price_30.close_price AS price_30d,
+           price_90.close_price AS price_90d
+    FROM signal
+    JOIN price_dates
+      ON price_dates.signal_id = signal.signal_id
+    LEFT JOIN stock_price AS start_price
+      ON start_price.company_id = signal.company_id
+     AND start_price.price_date = price_dates.start_date
+    LEFT JOIN stock_price AS price_30
+      ON price_30.company_id = signal.company_id
+     AND price_30.price_date = price_dates.date_30d
+    LEFT JOIN stock_price AS price_90
+      ON price_90.company_id = signal.company_id
+     AND price_90.price_date = price_dates.date_90d
 )
 UPDATE signal
 SET return_30d = CASE

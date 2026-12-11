@@ -148,7 +148,7 @@ ORDER BY buy_size;
 -- ---------------------------------------------------------------------
 
 -- This was my idea: a company where insiders never buy, then suddenly do, might mean more
--- LAG (same window function as in 02_signals) grabs the company's last signal,
+-- LAG looks back one row, at the company's last signal,
 -- so days_since_previous is how long insiders went without buying
 -- Leaving out the first 180 days of data since I don't know what happened before the data starts
 
@@ -236,29 +236,46 @@ ORDER BY avg_30d_pct DESC;
 
 
 -- ---------------------------------------------------------------------
--- B2: Biggest buyers at each company (RANK window function)
+-- B2: Biggest buyers at each company
 -- ---------------------------------------------------------------------
 
--- RANK() OVER (PARTITION BY ticker ...) ranks insiders by dollars, starting over at 1 for each company
+-- rank_in_company = 1 + how many buyers at the same company spent more than this one
+-- If two buyers spent the same, they get the same rank
 -- Uses the qualifying_purchase view from 02_signals.sql
 
+-- buyer_total: one row per buyer per company, with how many buys and how much they spent in total
 WITH buyer_total AS (
     SELECT ticker,
+           insider.insider_id,
            insider_name,
            COUNT(*) AS purchases,
-           ROUND(SUM(dollars), 2) AS dollars_bought,
-           RANK() OVER (PARTITION BY ticker ORDER BY SUM(dollars) DESC) AS rank_in_company
+           SUM(dollars) AS total_dollars
     FROM qualifying_purchase
     JOIN insider ON qualifying_purchase.insider_id = insider.insider_id
     JOIN company ON qualifying_purchase.company_id = company.company_id
     GROUP BY ticker, insider.insider_id, insider_name
+),
+-- ranked: 1 + how many buyers at the same company spent more than this one
+ranked AS (
+    SELECT buyer_total.ticker,
+           buyer_total.insider_name,
+           buyer_total.purchases,
+           buyer_total.total_dollars,
+           COUNT(bigger.insider_id) + 1 AS rank_in_company
+    FROM buyer_total
+    LEFT JOIN buyer_total AS bigger
+      ON bigger.ticker = buyer_total.ticker
+     AND bigger.total_dollars > buyer_total.total_dollars
+    GROUP BY buyer_total.ticker, buyer_total.insider_id,
+             buyer_total.insider_name, buyer_total.purchases,
+             buyer_total.total_dollars
 )
 SELECT ticker,
        rank_in_company,
        insider_name,
        purchases,
-       dollars_bought
-FROM buyer_total
+       ROUND(total_dollars, 2) AS dollars_bought
+FROM ranked
 WHERE rank_in_company <= 3
 ORDER BY dollars_bought DESC
 LIMIT 15;

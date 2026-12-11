@@ -30,21 +30,33 @@
 DROP MATERIALIZED VIEW IF EXISTS price_trend;
 
 CREATE MATERIALIZED VIEW price_trend AS
+-- trend: the 60-day average, how many days went into it, and the next close, worked out once each
+-- avg_60 is kept unrounded here, so pct_vs_ma60 is worked out from the full-precision average
+WITH trend AS (
+    SELECT company_id,
+           price_date,
+           close_price,
+           AVG(close_price) OVER (PARTITION BY company_id
+                                  ORDER BY price_date
+                                  ROWS BETWEEN 59 PRECEDING
+                                           AND CURRENT ROW) AS avg_60,
+           COUNT(*) OVER (PARTITION BY company_id
+                          ORDER BY price_date
+                          ROWS BETWEEN 59 PRECEDING
+                                       AND CURRENT ROW) AS days_in_avg,
+           LEAD(close_price) OVER (PARTITION BY company_id
+                                   ORDER BY price_date) AS next_close
+    FROM stock_price
+)
 SELECT company_id,
        price_date,
        close_price,
-       ROUND(AVG(close_price) OVER (PARTITION BY company_id
-                                    ORDER BY price_date
-                                    ROWS BETWEEN 59 PRECEDING AND CURRENT ROW), 4) AS ma_60,
-       COUNT(*) OVER (PARTITION BY company_id
-                      ORDER BY price_date
-                      ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) AS days_in_avg,
-       ROUND((close_price / AVG(close_price) OVER (PARTITION BY company_id
-                                                   ORDER BY price_date
-                                                   ROWS BETWEEN 59 PRECEDING AND CURRENT ROW) - 1) * 100, 2) AS pct_vs_ma60,
-       LEAD(close_price) OVER (PARTITION BY company_id ORDER BY price_date) AS next_close,
-       ROUND((LEAD(close_price) OVER (PARTITION BY company_id ORDER BY price_date) / close_price - 1) * 100, 2) AS next_day_pct
-FROM stock_price;
+       ROUND(avg_60, 4) AS ma_60,
+       days_in_avg,
+       ROUND((close_price / avg_60 - 1) * 100, 2) AS pct_vs_ma60,
+       next_close,
+       ROUND((next_close / close_price - 1) * 100, 2) AS next_day_pct
+FROM trend;
 
 -- An index on the materialized view so looking up one company on one date is fast
 -- (you can index a materialized view just like a table)
@@ -91,33 +103,43 @@ FROM price_trend;
 -- For each signal, grab the stock's % vs its 60 day average on the filing date
 -- (or the last trading day before it, if the filing was on a weekend).
 
--- JOIN LATERAL lets the subquery use columns from the signal row it's being joined to,
--- so it runs once per signal (like the price lookups in 02_signals)
+-- latest_trend: for each signal, the latest price_trend date on or before the signal date, within 7 days
+-- MAX(price_date) finds that date, then a join back to price_trend gets that row's pct_vs_ma60
+-- A signal with no trend row in its window drops out at the join back, the same as before
 -- INTERVAL '7 days' is Postgres date math written out, only look back up to a week
 -- days_in_avg = 60 skips stocks that didn't have a full 60 days of history yet
 
+WITH latest_trend AS (
+    SELECT signal.signal_id, signal.company_id, signal.return_30d,
+           signal.return_90d, MAX(candidate.price_date) AS trend_date
+    FROM signal
+    LEFT JOIN price_trend AS candidate
+      ON candidate.company_id = signal.company_id
+     AND candidate.price_date <= signal.signal_date
+     AND candidate.price_date > signal.signal_date - INTERVAL '7 days'
+     AND candidate.days_in_avg = 60
+    WHERE signal.return_30d IS NOT NULL
+    GROUP BY signal.signal_id, signal.company_id,
+             signal.return_30d, signal.return_90d
+)
 SELECT CASE
-           WHEN trend.pct_vs_ma60 < -10 THEN '1. More than 10% below its 60 day avg'
+           WHEN trend.pct_vs_ma60 < -10
+               THEN '1. More than 10% below its 60 day avg'
            WHEN trend.pct_vs_ma60 < 0 THEN '2. 0 to 10% below'
            WHEN trend.pct_vs_ma60 < 10 THEN '3. 0 to 10% above'
            ELSE '4. More than 10% above'
        END AS price_vs_60_day_avg,
        COUNT(*) AS signals,
-       ROUND(AVG(return_30d) * 100, 2) AS avg_30d_pct,
-       ROUND(100.0 * SUM(CASE WHEN return_30d > 0 THEN 1 ELSE 0 END) / COUNT(*), 1) AS pct_up_30d,
-       ROUND(AVG(return_90d) * 100, 2) AS avg_90d_pct
-FROM signal
-JOIN LATERAL (
-    SELECT pct_vs_ma60
-    FROM price_trend
-    WHERE price_trend.company_id = signal.company_id
-      AND price_trend.price_date <= signal.signal_date
-      AND price_trend.price_date > signal.signal_date - INTERVAL '7 days'
-      AND price_trend.days_in_avg = 60
-    ORDER BY price_trend.price_date DESC
-    LIMIT 1
-) AS trend ON TRUE
-WHERE return_30d IS NOT NULL
+       ROUND(AVG(latest_trend.return_30d) * 100, 2) AS avg_30d_pct,
+       ROUND(100.0 * SUM(CASE WHEN latest_trend.return_30d > 0
+                              THEN 1 ELSE 0 END) / COUNT(*), 1)
+           AS pct_up_30d,
+       ROUND(AVG(latest_trend.return_90d) * 100, 2) AS avg_90d_pct
+FROM latest_trend
+JOIN price_trend AS trend
+  ON trend.company_id = latest_trend.company_id
+ AND trend.price_date = latest_trend.trend_date
+ AND trend.days_in_avg = 60
 GROUP BY price_vs_60_day_avg
 ORDER BY price_vs_60_day_avg;
 
