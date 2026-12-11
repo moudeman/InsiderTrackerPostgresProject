@@ -147,7 +147,7 @@ ORDER BY buy_size;
 -- D6: Do surprise buys mean more? Quiet companies vs. buying bursts
 -- ---------------------------------------------------------------------
 
--- This was my idea: a company where insiders never buy, then suddenly do, might mean more
+-- At a company where insiders never buy, then suddenly do, might mean more
 -- LAG looks back one row, at the company's last signal,
 -- so days_since_previous is how long insiders went without buying
 -- Leaving out the first 180 days of data since I don't know what happened before the data starts
